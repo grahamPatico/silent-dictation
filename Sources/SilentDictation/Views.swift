@@ -129,18 +129,21 @@ struct WorkspaceView: View {
                     .help("Original AirPods motion app by Oliver Hull. This fork adds the camera.")
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 4) {
-                Label(session.motion.title, systemImage: session.motion.rate == nil ? "circle" : "waveform.path")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(session.motion.rate == nil ? Color.orange : mint)
-                    .monospacedDigit()
-                Text(session.motion.detail)
-                    .font(.caption).foregroundStyle(.secondary)
-                Label(session.camera.title, systemImage: session.camera.rate == nil ? "camera" : "camera.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(session.camera.rate == nil ? Color.orange : mint)
-                    .monospacedDigit()
-                    .help(session.camera.detail)
+            // One pill per sensor. Either one is enough, so a missing sensor is only a warning
+            // when the other is missing too.
+            VStack(alignment: .trailing, spacing: 5) {
+                HStack(spacing: 8) {
+                    statusPill(session.camera.rate == nil ? session.camera.title : "Camera · lips tracked",
+                               icon: "camera.fill", ok: session.camera.rate != nil,
+                               optional: session.motion.rate != nil, help: session.camera.detail)
+                    statusPill(session.motion.rate == nil ? "AirPods · not connected" : "AirPods · streaming",
+                               icon: "airpodspro", ok: session.motion.rate != nil,
+                               optional: session.camera.rate != nil, help: session.motion.detail)
+                }
+                if session.camera.rate == nil && session.motion.rate == nil {
+                    Text("Face the camera or connect AirPods to begin.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
             Button { session.retryMotion() } label: {
                 Image(systemName: "arrow.clockwise")
@@ -158,6 +161,16 @@ struct WorkspaceView: View {
             .accessibilityLabel(showLiveMotionSidebar ? "Hide live motion" : "Show live motion")
         }
         .padding(.horizontal, 22).padding(.vertical, 15)
+    }
+
+    private func statusPill(_ title: String, icon: String, ok: Bool, optional: Bool, help: String) -> some View {
+        let color: Color = ok ? mint : optional ? .secondary : .orange
+        return Label(ok || !optional ? title : title + " (optional)", systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(color.opacity(0.12), in: Capsule())
+            .help(help)
     }
 
     private var sidebar: some View {
@@ -263,10 +276,9 @@ struct WorkspaceView: View {
                 Spacer()
                 Button("Start over", role: .destructive) { confirmingStartOver = true }
                     .disabled(session.isBusy || session.dataset.takes.allSatisfy { $0.supersededBy != nil })
-                if let last = session.lastCompletedPair, last != session.selectedPair {
-                    Button("Review last take") { session.selectPair(last) }
-                        .disabled(session.isBusy)
-                }
+                Button("Undo last take") { session.undoLastTake() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!session.canUndo)
             }
 
             guide
@@ -287,7 +299,7 @@ struct WorkspaceView: View {
                     }
                 }
             } else {
-                emptyCard("All rounds done", "The model is trained. Go to Try it, or select a phrase to redo a take.")
+                emptyCard("All rounds done", "The model is trained. Open Write, or select a phrase to redo a take.")
             }
 
             if session.dataset.spokenPairs, let spoken = session.displayedSpoken {
@@ -300,9 +312,9 @@ struct WorkspaceView: View {
     private var guide: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 18) {
-                step(1, "Mouth the phrase shown", "Press Space, mouth it silently once, press Space again.")
-                step(2, "It trains by itself", "The model updates after every take. No Train button needed.")
-                step(3, "Try it", "After a round or two, go to Try it and write with your mouth.")
+                step(1, "Mouth the phrase shown", "Silently, once. The camera captures it by itself, or use Space.")
+                step(2, "It trains by itself", "The model updates after every take. More rounds, better results.")
+                step(3, "Write", "After a round or two, open Write and mouth any phrase.")
             }
             HStack {
                 Toggle("Also say each phrase aloud first (research mode)", isOn: Binding(
@@ -311,7 +323,7 @@ struct WorkspaceView: View {
                     .disabled(session.isBusy)
                 Spacer()
                 if let model = session.model {
-                    Button("Model ready on \(model.phrases.count) phrases · Try it →") { session.section = .practice }
+                    Button("Model ready on \(model.phrases.count) phrases · Write →") { session.section = .practice }
                         .buttonStyle(.borderedProminent)
                         .disabled(session.isBusy)
                 } else if session.isAdapting {
@@ -388,8 +400,8 @@ struct WorkspaceView: View {
                     .tracking(1.1)
                     .foregroundStyle(mint)
                 Spacer()
-                if session.recordingAt != nil {
-                    Label("Recording", systemImage: "record.circle")
+                if session.recordingAt != nil || session.mouthActive {
+                    Label(session.recordingAt != nil ? "Recording" : "Capturing", systemImage: "record.circle")
                         .font(.caption.weight(.semibold)).foregroundStyle(.red)
                 } else if let slot = session.selectedPair, session.section == .collect {
                     Text("ROUND \(slot.index) OF \(Dataset.pairGoal)")
@@ -400,7 +412,10 @@ struct WorkspaceView: View {
                 .font(.system(size: 40, weight: .semibold, design: .default))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(prompt.instruction).font(.callout).foregroundStyle(.secondary)
+            Text(session.handsFreeActive
+                 ? "Hands-free: mouth it once. It is captured when your mouth stops moving."
+                 : prompt.instruction)
+                .font(.callout).foregroundStyle(.secondary)
             if session.motion.rate == nil && session.camera.rate == nil {
                 Text("Recording opens when AirPods motion is streaming or the camera sees your face.")
                     .font(.caption).foregroundStyle(.orange)
@@ -422,7 +437,7 @@ struct WorkspaceView: View {
                     calibrationCard(model)
                 }
             } else {
-                emptyCard("Train a model first", "Finish a pair for at least two phrases, then choose Train.")
+emptyCard("Teach a few phrases first", "Open Teach and record at least two phrases. The model trains by itself.")
             }
         }
     }
@@ -450,7 +465,7 @@ struct WorkspaceView: View {
 
     private func resultCard(_ result: Prediction) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(result.phraseID == nil ? "No phrase recognized" : result.tentative == true ? "Best guess · pick to write it" : "Written")
+            Text(result.phraseID == nil ? "Movement seen, but no phrase matched" : result.tentative == true ? "Best guess · pick to write it" : "Written")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(result.text).font(.title.weight(.semibold))
                 .foregroundStyle(result.phraseID == nil || result.tentative == true ? Color.orange : mint)
@@ -461,7 +476,7 @@ struct WorkspaceView: View {
                 Text("AirPods · \(result.motionText ?? "none")    Lips · \(result.lipText ?? "no face")")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let phrases = session.model?.phrases {
+            if session.practiceTakeID != nil, let phrases = session.model?.phrases {
                 Text("Correct it (keys 1–9), Return to accept, X if you weren’t mouthing a phrase.")
                     .font(.caption).foregroundStyle(.secondary)
                 PhraseChips(phrases: phrases, selected: result.phraseID) { session.confirmPractice($0.id) }
@@ -573,13 +588,23 @@ struct WorkspaceView: View {
                 Text("Esc cancels").font(.caption).foregroundStyle(.secondary)
             } else if session.isRequestingMic {
                 Text("Waiting for microphone access…").font(.caption).foregroundStyle(.secondary)
-            } else {
+            } else if session.handsFreeActive {
+                Label(session.mouthActive ? "Capturing…" : "Hands-free · just mouth the phrase",
+                      systemImage: session.mouthActive ? "record.circle" : "mouth")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(session.mouthActive ? Color.red : mint)
+            } else if session.dataset.spokenPairs {
                 Text(session.whistleStatus)
                     .font(.caption).foregroundStyle(session.whistleReady ? Color.secondary : .orange)
                     .lineLimit(2)
                     .help(session.whistleStatus)
+            } else {
+                Text("Space starts and stops a take").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
+            Toggle("Hands-free", isOn: $session.handsFree)
+                .toggleStyle(.switch).controlSize(.small)
+                .help("Capture a phrase automatically when the camera sees your mouth move, then stop. Space still works.")
             Button {
                 session.train()
             } label: {

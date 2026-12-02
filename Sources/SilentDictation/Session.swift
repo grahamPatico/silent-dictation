@@ -3,9 +3,9 @@ import AVFoundation
 import Foundation
 
 enum Section: String, CaseIterable, Identifiable {
-    case collect = "Collect"
-    case practice = "Try it"
-    case evaluate = "Evaluate"
+    case collect = "Teach"
+    case practice = "Write"
+    case evaluate = "Test"
     var id: Self { self }
 }
 
@@ -24,7 +24,7 @@ enum Prompt {
         switch self {
         case let .pair(phrase, _, _): return phrase.text
         case let .control(index): return Dataset.trainingControls[index].title
-        case .practice: return "Choose a phrase"
+        case .practice: return "Mouth any phrase"
         case let .evaluation(_, _, trial): return trial.title
         }
     }
@@ -94,6 +94,16 @@ final class Session: ObservableObject {
     private let feed = MotionFeed()
     let cameraFeed = CameraFeed()
     private var adaptPending = false
+    /// Capture phrases automatically from mouth movement instead of pressing Space.
+    @Published var handsFree: Bool = UserDefaults.standard.object(forKey: "handsFree") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(handsFree, forKey: "handsFree") }
+    }
+    @Published private(set) var mouthActive = false
+    private var detector = MouthActivityDetector()
+    private var lipBuffer: [(time: Double, sample: LipSample)] = []
+    private var motionBuffer: [(time: Double, sample: MotionSample)] = []
+    private var quietUntil = 0.0
+    private static let archived = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     private var capture: Capture?
     private var autoStop: Timer?
     private var runtime: WhistleRuntime?
@@ -120,14 +130,23 @@ final class Session: ObservableObject {
                 self.cancelRecording("The AirPods stream stopped. Reconnect them and redo this take.")
             }
         }
-        feed.onSample = { [weak self] sample in self?.capture?.samples.append(sample) }
+        feed.onSample = { [weak self] sample in
+            guard let self else { return }
+            self.capture?.samples.append(sample)
+            let now = ProcessInfo.processInfo.systemUptime
+            self.motionBuffer.append((now, sample))
+            if let first = self.motionBuffer.first, now - first.time > 12 {
+                self.motionBuffer.removeAll { $0.time < now - 10 }
+            }
+        }
         feed.start()
         cameraFeed.onState = { [weak self] state in self?.camera = state }
-        cameraFeed.onSample = { [weak self] sample in self?.capture?.lipSamples.append(sample) }
+        cameraFeed.onSample = { [weak self] sample in self?.receiveLips(sample) }
         cameraFeed.start()
         if runtime == nil { checkWhistle() }
         // Models from before the camera fork have no fusion model; refit them from the saved takes.
         if let currentModel, currentModel.usesLegacyClassifier || currentModel.fusion == nil { train() }
+        else if let model, model.lipVersion != ModelBundle.currentLipVersion { adapt() }
     }
 
     func retryMotion() { feed.retry() }
@@ -295,6 +314,72 @@ final class Session: ObservableObject {
 
     private static let microphonePermissionMessage = "Allow Silent Dictation in System Settings → Privacy & Security → Microphone."
 
+    // MARK: Hands-free capture
+
+    /// The prompt hands-free capture would record right now, if it is on and possible.
+    private var handsFreePrompt: Prompt? {
+        guard handsFree, camera.rate != nil, capture == nil, !isTraining, !isRequestingMic,
+              loadingError == nil, let prompt else { return nil }
+        switch prompt {
+        case .pair(_, _, .silent), .practice: return prompt
+        default: return nil
+        }
+    }
+
+    var handsFreeActive: Bool { handsFreePrompt != nil }
+
+    private func receiveLips(_ sample: LipSample) {
+        capture?.lipSamples.append(sample)
+        let now = ProcessInfo.processInfo.systemUptime
+        lipBuffer.append((now, sample))
+        if let first = lipBuffer.first, now - first.time > 12 { lipBuffer.removeAll { $0.time < now - 10 } }
+        guard handsFreePrompt != nil, now >= quietUntil else {
+            detector.reset()
+            if mouthActive { mouthActive = false }
+            return
+        }
+        switch detector.add(sample, at: now) {
+        case .none: break
+        case .started: mouthActive = true
+        case .discarded: mouthActive = false
+        case let .ended(start, end):
+            mouthActive = false
+            captureSegment(from: start, to: end, now: now)
+        }
+    }
+
+    private func captureSegment(from start: Double, to end: Double, now: Double) {
+        guard let prompt = handsFreePrompt else { return }
+        var recording = Capture(id: UUID(), prompt: prompt, startedAt: Date().addingTimeInterval(start - now),
+                                startedAtUptime: start, audioStartedAtUptime: nil, recorder: nil,
+                                usesMotion: motion.rate != nil)
+        recording.lipSamples = lipBuffer.filter { $0.time >= start && $0.time <= end }.map(\.sample)
+        recording.samples = motionBuffer.filter { $0.time >= start && $0.time <= end }.map(\.sample)
+        // A short pause so reading the next prompt is not captured as a phrase.
+        quietUntil = now + 0.8
+        finish(recording, stopUptime: end, handsFree: true)
+    }
+
+    var canUndo: Bool { !isBusy && lastCollectedIndex != nil }
+
+    private var lastCollectedIndex: Int? {
+        dataset.takes.lastIndex {
+            $0.supersededBy == nil && ($0.kind == .silent || $0.kind == .spoken || $0.kind == .trainingControl)
+        }
+    }
+
+    /// Removes the most recent teaching take, for a slip or a false hands-free capture.
+    func undoLastTake() {
+        guard !isBusy, let index = lastCollectedIndex else { return }
+        var updated = dataset
+        updated.takes[index].supersededBy = Self.archived
+        let name = updated.takes[index].label ?? updated.takes[index].control?.title ?? "take"
+        do { try commit(updated) } catch { message = error.localizedDescription; return }
+        moveToNextCollection()
+        message = "Removed the last take (\(name))."
+        adapt()
+    }
+
     private func beginRecording(_ prompt: Prompt) {
         let id = UUID()
         let startedAt = Date()
@@ -305,7 +390,10 @@ final class Session: ObservableObject {
             capture = Capture(id: id, prompt: prompt, startedAt: startedAt, startedAtUptime: uptime,
                               audioStartedAtUptime: audioStart, recorder: recorder, usesMotion: motion.rate != nil)
             recordingAt = startedAt
-            autoStop = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+            // Calibration takes time themselves; other takes stop on Space, or after 12 seconds.
+            var limit = 12.0
+            if case .control = prompt { limit = 2.5 }
+            autoStop = Timer.scheduledTimer(withTimeInterval: limit, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.finishRecording() }
             }
         } catch {
@@ -333,12 +421,26 @@ final class Session: ObservableObject {
     private func finishRecording() {
         let stopUptime = ProcessInfo.processInfo.systemUptime
         guard let recording = endRecording() else { return }
+        finish(recording, stopUptime: stopUptime, handsFree: false)
+    }
+
+    private func finish(_ recording: Capture, stopUptime: Double, handsFree: Bool) {
         let trace = Trace(recording.samples)
         let lips = Trace(lips: recording.lipSamples)
         guard trace != nil || lips != nil else {
             store.removeUncommittedFiles(recording.id)
-            message = "Too little AirPods or camera data. Keep your face in view, record for at least half a second, and try again."
+            if !handsFree {
+                message = "Too little AirPods or camera data. Keep your face in view, record for at least half a second, and try again."
+            }
             return
+        }
+        if handsFree, case .practice = recording.prompt {
+            // Movement that matches no phrase (talking, yawning) is ignored rather than saved.
+            guard model?.predictFused(trace, lips: lips).phraseID != nil else {
+                practiceResult = .unsure
+                practiceTakeID = nil
+                return
+            }
         }
         do {
             if recording.prompt.usesMicrophone { try ensureAudioRecorded(at: store.audioURL(recording.id)) }
@@ -350,6 +452,7 @@ final class Session: ObservableObject {
                 take.lipSampleCount = recording.lipSamples.count
             }
             try save(take, trace: trace, lips: lips, prompt: recording.prompt)
+            if handsFree, case let .pair(phrase, _, _) = recording.prompt { message = "Captured “\(phrase.text)”." }
         } catch {
             store.removeUncommittedFiles(recording.id)
             message = error.localizedDescription
@@ -467,10 +570,9 @@ final class Session: ObservableObject {
     /// Archives every take and the model so training starts fresh. Files stay on disk.
     func startOver() {
         guard !isBusy else { return }
-        let archived = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
         var updated = dataset
         for index in updated.takes.indices where updated.takes[index].supersededBy == nil {
-            updated.takes[index].supersededBy = archived
+            updated.takes[index].supersededBy = Self.archived
         }
         updated.modelID = nil
         do { try commit(updated) } catch { message = error.localizedDescription; return }

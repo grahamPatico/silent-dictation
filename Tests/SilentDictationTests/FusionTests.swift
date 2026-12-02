@@ -104,6 +104,36 @@ final class FusionTests: XCTestCase {
         XCTAssertTrue(dataset.trainingTakes.isEmpty)
     }
 
+    func testDetectorFindsMouthedPhraseAndTrimMatchesIt() throws {
+        // Two seconds of rest, a 1.5 s phrase, then rest again, at 30 fps.
+        let frames: [LipSample] = (0..<180).map { index in
+            let time = Double(index) / 30
+            var values = [0.3, 0.8, 0.05, 0.6, 1.8, 0.4]
+            if time >= 2, time <= 3.5 {
+                let wave = 0.08 * sin((time - 2) * 4 * .pi)
+                values[0] += wave
+                values[2] += wave
+            }
+            return LipSample(timestamp: 100 + time, values: values)
+        }
+        var detector = MouthActivityDetector()
+        var segments: [(Double, Double)] = []
+        for frame in frames {
+            if case let .ended(start, end) = detector.add(frame, at: frame.timestamp) { segments.append((start, end)) }
+        }
+        XCTAssertEqual(segments.count, 1)
+        let segment = try XCTUnwrap(segments.first)
+        XCTAssertEqual(segment.0, 102, accuracy: 0.6)
+        XCTAssertEqual(segment.1, 103.5, accuracy: 0.5)
+
+        let trimmed = MouthActivity.trimmed(frames)
+        XCTAssertEqual(try XCTUnwrap(trimmed.first).timestamp, 102, accuracy: 0.4)
+        XCTAssertEqual(try XCTUnwrap(trimmed.last).timestamp, 103.5, accuracy: 0.4)
+        // A take with no mouth movement is left whole.
+        let still = frames.prefix(50).map { $0 }
+        XCTAssertEqual(MouthActivity.trimmed(still).count, still.count)
+    }
+
     private func motion(_ channel: Int?, duration: Double) -> [MotionSample] {
         let steps = Int(duration * 50)
         return (0...steps).map { index in

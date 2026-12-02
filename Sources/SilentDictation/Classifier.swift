@@ -23,6 +23,9 @@ struct ModelBundle: Codable {
     let combined: MotionClassifier
     // Motion + camera model. Absent in models trained before the camera fork.
     var fusion: FusionModel? = nil
+    // Bumped when lip traces change shape (2: trimmed to the active part), so old models get refit.
+    static let currentLipVersion = 2
+    var lipVersion: Int? = nil
     var usesLegacyClassifier: Bool { combined.calibration == nil }
 
     static func train(dataset: Dataset, store: DatasetStore) throws -> Self {
@@ -69,7 +72,8 @@ struct ModelBundle: Codable {
         let phrases = dataset.phrases.filter { phraseIDs.contains($0.id) }
         return ModelBundle(phrases: phrases, trainingIDs: takes.map(\.id), spoken: MotionClassifier(spoken),
                            combined: MotionClassifier(motionExamples),
-                           fusion: FusionModel(motion: motionExamples, lips: lipExamples))
+                           fusion: FusionModel(motion: motionExamples, lips: lipExamples),
+                           lipVersion: currentLipVersion)
     }
 
     /// Motion + camera prediction. Falls back to the motion-only combined model for older bundles.

@@ -55,7 +55,8 @@ struct LipSample: Codable {
 }
 
 extension Trace {
-    init?(lips samples: [LipSample]) {
+    init?(lips raw: [LipSample], trim: Bool = true) {
+        let samples = trim ? MouthActivity.trimmed(raw) : raw
         self.init(times: samples.map(\.timestamp), rows: samples.map(\.values), scale: LipSample.scale,
                   emphasis: LipSample.emphasis, maxGap: 0.4)
     }

@@ -13,8 +13,8 @@ enum Control: String, Codable {
     case idle, head
     var title: String { self == .idle ? "Stay still" : "Move your head normally" }
     var instruction: String {
-        self == .idle ? "Keep your mouth and head relaxed for about two seconds."
-            : "Gently turn, nod, or look around for about two seconds."
+        self == .idle ? "Press Space, then keep your mouth and head relaxed. It stops by itself."
+            : "Press Space, then gently turn, nod, or look around. It stops by itself."
     }
 }
 
