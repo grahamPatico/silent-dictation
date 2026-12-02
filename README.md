@@ -41,6 +41,7 @@ This fork adds the Mac camera to the AirPods motion signal.
 - **Fusion:** each sensor scores every phrase on its own. Scores are normalized by that sensor's typical same-phrase distance, then combined with weights from each sensor's leave-one-out accuracy on your training takes. The **Try it** result shows what each sensor guessed. **Evaluate** adds a "+ camera" column.
 - **Continual calibration:** in **Try it**, press Return to accept the result, 1–9 or a chip to correct it, or X for "not a phrase". Each choice becomes a training take, and the model retrains in the background. Each phrase keeps its 6 most recent confirmed takes, so older ones age out as fit, lighting, and posture drift. Confident results where the AirPods and lips agree are learned automatically (toggle in the app).
 - **Writing:** recognized phrases are added to a text box with Copy and Clear. Delete removes the last one.
-- The vocabulary editor takes 2–30 words or phrases. Whistle transcription is optional; spoken takes record without it.
+- The vocabulary editor takes 2–30 words or phrases.
+- **Transcripts** of spoken takes use the original Whistle runtime if it is installed. Otherwise they use Apple’s built-in on-device speech recognizer (macOS asks for Speech Recognition access once). Recording works either way.
 - **Either sensor works on its own.** Recording starts when the AirPods are streaming *or* the camera sees your face. Camera-only takes train the lip model; AirPods-only takes train the motion model. Takes with both train both, and the two are fused when both are present.
 - If there is no camera or permission is off, the app falls back to motion only.

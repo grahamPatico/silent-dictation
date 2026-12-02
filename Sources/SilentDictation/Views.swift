@@ -315,9 +315,10 @@ struct WorkspaceView: View {
         }
         let mismatch = transcript.map { normalized($0) != normalized(take.label ?? "") } ?? false
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Whistle transcript").font(.subheadline.weight(.semibold))
+            Text("Transcript").font(.subheadline.weight(.semibold))
             Text(take.transcriptionError ?? transcript.flatMap { $0.isEmpty ? nil : $0 }
-                 ?? (transcript == "" ? "No speech recognized" : "Transcribing locally…"))
+                 ?? (transcript == "" ? "No speech recognized"
+                     : session.whistleReady ? "Transcribing on-device…" : "Transcripts off. Recording still works."))
                 .font(.callout)
                 .foregroundStyle(mismatch || take.transcriptionError != nil ? Color.orange : Color.primary)
                 .textSelection(.enabled)

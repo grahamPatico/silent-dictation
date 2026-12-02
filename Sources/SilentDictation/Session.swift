@@ -137,27 +137,26 @@ final class Session: ObservableObject {
     func displayLips() -> [LipSample] { cameraFeed.displaySamples() }
 
     func checkWhistle() {
-        whistleStatus = "Checking local Whistle…"
-        do {
-            let local = try WhistleRuntime.installed()
-            Task {
-                do {
-                    try await Task.detached(priority: .userInitiated) { try local.check() }.value
-                    runtime = local
-                    whistleReady = true
-                    whistleStatus = "Whistle ready · local"
-                    for take in dataset.takes where take.kind == .spoken && take.supersededBy == nil &&
-                        take.transcript == nil && take.transcriptionError == nil {
-                        transcribe(take.id)
-                    }
-                } catch {
-                    whistleReady = false
-                    whistleStatus = error.localizedDescription
-                }
+        whistleStatus = "Checking transcription…"
+        Task {
+            // Prefer the original project's local Whistle runtime when it is installed.
+            if let local = try? WhistleRuntime.installed(),
+               (try? await Task.detached(priority: .userInitiated) { try local.check() }.value) != nil {
+                runtime = local
+                whistleStatus = "Whistle ready · local"
+            } else if await AppleSpeech.authorize(), AppleSpeech.recognizer != nil {
+                whistleStatus = AppleSpeech.recognizer?.supportsOnDeviceRecognition == true
+                    ? "Apple speech ready · on-device" : "Apple speech ready"
+            } else {
+                whistleReady = false
+                whistleStatus = "Transcripts off. Allow Speech Recognition in System Settings → Privacy & Security. Recording still works."
+                return
             }
-        } catch {
-            whistleReady = false
-            whistleStatus = error.localizedDescription
+            whistleReady = true
+            for take in dataset.takes where take.kind == .spoken && take.supersededBy == nil &&
+                take.transcript == nil && take.transcriptionError == nil {
+                transcribe(take.id)
+            }
         }
     }
 
@@ -428,14 +427,17 @@ final class Session: ObservableObject {
     }
 
     private func transcribe(_ id: UUID) {
-        guard let runtime, !transcribing.contains(id) else { return }
+        guard whistleReady, !transcribing.contains(id) else { return }
         transcribing.insert(id)
         let audio = store.audioURL(id)
         Task {
             defer { transcribing.remove(id) }
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try runtime.transcribe(audio) }
-            }.value
+            let result: Result<String, Error>
+            if let runtime {
+                result = await Task.detached(priority: .userInitiated) { Result { try runtime.transcribe(audio) } }.value
+            } else {
+                do { result = .success(try await AppleSpeech.transcribe(audio)) } catch { result = .failure(error) }
+            }
             guard let index = dataset.takes.firstIndex(where: { $0.id == id }) else { return }
             var updated = dataset
             switch result {
