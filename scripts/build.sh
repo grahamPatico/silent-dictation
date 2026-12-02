@@ -9,5 +9,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin" "$app/Contents/MacOS/SilentDictation"
 install -m 644 Resources/Info.plist "$app/Contents/Info.plist"
 install -m 644 Resources/whistle.py "$app/Contents/Resources/whistle.py"
-codesign --force --sign "${SILENT_DICTATION_SIGNING_IDENTITY:--}" "$app"
+# A stable identity keeps camera, microphone, and motion permissions across rebuilds.
+# Ad-hoc signing ("-") changes the app's identity every build, so macOS asks again each time.
+identity="${SILENT_DICTATION_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+  | awk -F'"' '/Apple Development/ { print $2; exit }')}"
+codesign --force --sign "${identity:--}" "$app"
 printf '%s\n' "$app"

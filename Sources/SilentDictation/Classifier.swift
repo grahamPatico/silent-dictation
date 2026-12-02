@@ -28,35 +28,53 @@ struct ModelBundle: Codable {
     static func train(dataset: Dataset, store: DatasetStore) throws -> Self {
         let takes = dataset.trainingTakes
         var adaptedIndex = 1000
-        let examples = try takes.map { take in
-            let samples = try store.readMotion(take.id)
-            guard let trace = Trace(samples) else {
+        // A take may carry AirPods motion, camera lips, or both. Each sensor trains on the takes it has.
+        var motionExamples: [Example] = []
+        var lipExamples: [Example] = []
+        for take in takes {
+            let motion = (try? store.readMotion(take.id)).flatMap { Trace($0) }
+            let lips = (try? store.readLips(take.id)).flatMap { Trace(lips: $0) }
+            guard motion != nil || lips != nil else {
                 throw PrototypeError.message("A training recording is incomplete. Redo the affected take.")
             }
-            let lips = (try? store.readLips(take.id)).flatMap { Trace(lips: $0) }
+            let label: UUID?
+            let pairIndex: Int?
+            let kind: TakeKind
             if take.kind == .practice {
                 // Confirmed practice takes join training as silent examples; rejected ones become negatives.
                 adaptedIndex += 1
-                return Example(label: take.rejected == true ? nil : take.confirmedPhraseID,
-                               pairIndex: take.rejected == true ? nil : adaptedIndex,
-                               kind: take.rejected == true ? .trainingControl : .silent, trace: trace, lips: lips)
+                label = take.rejected == true ? nil : take.confirmedPhraseID
+                pairIndex = take.rejected == true ? nil : adaptedIndex
+                kind = take.rejected == true ? .trainingControl : .silent
+            } else {
+                label = take.phraseID
+                pairIndex = take.pairIndex
+                kind = take.kind
             }
-            return Example(label: take.phraseID, pairIndex: take.pairIndex, kind: take.kind, trace: trace,
-                           control: take.control, lips: lips)
+            let control = take.kind == .practice ? nil : take.control
+            if let motion {
+                motionExamples.append(Example(label: label, pairIndex: pairIndex, kind: kind, trace: motion,
+                                              control: control))
+            }
+            if let lips {
+                lipExamples.append(Example(label: label, pairIndex: pairIndex, kind: kind, trace: lips,
+                                           control: control))
+            }
         }
-        let spoken = examples.filter { $0.kind != .silent }
-        let phraseIDs = Set(spoken.compactMap(\.label))
+        let spoken = motionExamples.filter { $0.kind != .silent }
+        let phraseIDs = Set((motionExamples + lipExamples).compactMap(\.label))
         guard phraseIDs.count >= 2 else {
             throw PrototypeError.message("Finish a pair for at least two different phrases to train.")
         }
         let phrases = dataset.phrases.filter { phraseIDs.contains($0.id) }
         return ModelBundle(phrases: phrases, trainingIDs: takes.map(\.id), spoken: MotionClassifier(spoken),
-                           combined: MotionClassifier(examples), fusion: FusionModel(examples))
+                           combined: MotionClassifier(motionExamples),
+                           fusion: FusionModel(motion: motionExamples, lips: lipExamples))
     }
 
     /// Motion + camera prediction. Falls back to the motion-only combined model for older bundles.
     func predictFused(_ trace: Trace?, lips: Trace?) -> Prediction {
-        guard let fusion, let trace else { return predict(trace, combined: true) }
+        guard let fusion, trace != nil || lips != nil else { return predict(trace, combined: true) }
         let text: (UUID?) -> String? = { id in id.flatMap { id in phrases.first(where: { $0.id == id })?.text } }
         guard let match = fusion.match(motion: trace, lips: lips), let phrase = text(match.label) else {
             return .unsure

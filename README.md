@@ -1,5 +1,7 @@
 # Silent Dictation
 
+> **Forked from [oliverbhull/silent-dictation](https://github.com/oliverbhull/silent-dictation) by Oliver Hull.** All the AirPods motion recognition is his work. This fork adds camera lip tracking, camera-only mode, sensor fusion, continual calibration, and a text box for the recognized phrases. See [Camera fork](#camera-fork) below.
+
 A standalone macOS 14+ prototype for recognizing a small vocabulary from AirPods motion. It keeps the dataset and models under `~/Library/Application Support/Silent Dictation/`.
 
 ## Run
@@ -9,7 +11,7 @@ A standalone macOS 14+ prototype for recognizing a small vocabulary from AirPods
 open "dist/Silent Dictation.app"
 ```
 
-Wear your AirPods, connect them to the Mac, and select them as sound output. The app enables recording after it receives a live motion stream and shows the observed sample rate. Allow Motion & Fitness access if macOS asks. The first spoken take also needs microphone access. After granting it, press Space again when you are ready. Spoken takes use the Mac’s default input from Sound settings.
+Wear your AirPods, connect them to the Mac, and select them as sound output. The app enables recording once AirPods motion is streaming or the camera sees your face (no AirPods needed for camera-only use). Allow Motion & Fitness access if macOS asks. The first spoken take also needs microphone access. After granting it, press Space again when you are ready. Spoken takes use the Mac’s default input from Sound settings.
 
 The **Live motion** sidebar shows the last three seconds of rotation rate and user acceleration on the X, Y, and Z axes. The sidebar button in the header toggles it. The plots update whenever motion is streaming, including between takes.
 
@@ -40,4 +42,5 @@ This fork adds the Mac camera to the AirPods motion signal.
 - **Continual calibration:** in **Try it**, press Return to accept the result, 1–9 or a chip to correct it, or X for "not a phrase". Each choice becomes a training take, and the model retrains in the background. Each phrase keeps its 6 most recent confirmed takes, so older ones age out as fit, lighting, and posture drift. Confident results where the AirPods and lips agree are learned automatically (toggle in the app).
 - **Writing:** recognized phrases are added to a text box with Copy and Clear. Delete removes the last one.
 - The vocabulary editor takes 2–30 words or phrases. Whistle transcription is optional; spoken takes record without it.
+- **Either sensor works on its own.** Recording starts when the AirPods are streaming *or* the camera sees your face. Camera-only takes train the lip model; AirPods-only takes train the motion model. Takes with both train both, and the two are fused when both are present.
 - If there is no camera or permission is off, the app falls back to motion only.

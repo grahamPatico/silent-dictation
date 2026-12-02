@@ -58,6 +58,8 @@ private struct Capture {
     let startedAtUptime: Double
     let audioStartedAtUptime: Double?
     let recorder: AVAudioRecorder?
+    // Whether AirPods motion was streaming at the start; camera-only takes don't stop when motion drops.
+    let usesMotion: Bool
     var samples: [MotionSample] = []
     var lipSamples: [LipSample] = []
 }
@@ -114,7 +116,7 @@ final class Session: ObservableObject {
         feed.onState = { [weak self] state in
             guard let self else { return }
             self.motion = state
-            if state.rate == nil, self.capture != nil {
+            if state.rate == nil, self.capture?.usesMotion == true, self.camera.rate == nil {
                 self.cancelRecording("The AirPods stream stopped. Reconnect them and redo this take.")
             }
         }
@@ -191,7 +193,8 @@ final class Session: ObservableObject {
 
     var canRecord: Bool {
         if recordingAt != nil { return true }
-        guard let prompt, !isBusy, loadingError == nil, motion.rate != nil else { return false }
+        // Either sensor is enough: AirPods motion, the camera, or both.
+        guard let prompt, !isBusy, loadingError == nil, motion.rate != nil || camera.rate != nil else { return false }
         // The transcript is only a review aid (the displayed phrase is the label), so spoken takes
         // record without the optional local Whistle runtime.
         _ = prompt
@@ -279,7 +282,7 @@ final class Session: ObservableObject {
                         message = Self.microphonePermissionMessage
                         return
                     }
-                    guard motion.rate != nil else { return }
+                    guard motion.rate != nil || camera.rate != nil else { return }
                     message = "Microphone allowed. Press Space when you’re ready."
                 }
             default: message = Self.microphonePermissionMessage
@@ -299,7 +302,7 @@ final class Session: ObservableObject {
             let recorder = try prompt.usesMicrophone ? startMicrophone(at: store.audioURL(id)) : nil
             let audioStart = recorder.map { _ in ProcessInfo.processInfo.systemUptime }
             capture = Capture(id: id, prompt: prompt, startedAt: startedAt, startedAtUptime: uptime,
-                              audioStartedAtUptime: audioStart, recorder: recorder)
+                              audioStartedAtUptime: audioStart, recorder: recorder, usesMotion: motion.rate != nil)
             recordingAt = startedAt
             autoStop = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.finishRecording() }
@@ -329,16 +332,18 @@ final class Session: ObservableObject {
     private func finishRecording() {
         let stopUptime = ProcessInfo.processInfo.systemUptime
         guard let recording = endRecording() else { return }
-        guard let hz = MotionSample.rate(recording.samples), let trace = Trace(recording.samples) else {
+        let trace = Trace(recording.samples)
+        let lips = Trace(lips: recording.lipSamples)
+        guard trace != nil || lips != nil else {
             store.removeUncommittedFiles(recording.id)
-            message = "Too little continuous motion data. Keep recording for at least half a second and try again."
+            message = "Too little AirPods or camera data. Keep your face in view, record for at least half a second, and try again."
             return
         }
         do {
             if recording.prompt.usesMicrophone { try ensureAudioRecorded(at: store.audioURL(recording.id)) }
-            var take = makeTake(recording, stopUptime: stopUptime, hz: hz)
-            try store.writeMotion(recording.samples, id: take.id)
-            let lips = Trace(lips: recording.lipSamples)
+            var take = makeTake(recording, stopUptime: stopUptime,
+                                hz: trace == nil ? 0 : MotionSample.rate(recording.samples) ?? 0)
+            if trace != nil { try store.writeMotion(recording.samples, id: take.id) }
             if lips != nil {
                 try store.writeLips(recording.lipSamples, id: take.id)
                 take.lipSampleCount = recording.lipSamples.count
@@ -384,7 +389,7 @@ final class Session: ObservableObject {
                     observedHz: hz)
     }
 
-    private func save(_ take: Take, trace: Trace, lips: Trace?, prompt: Prompt) throws {
+    private func save(_ take: Take, trace: Trace?, lips: Trace?, prompt: Prompt) throws {
         var updated = dataset
         switch prompt {
         case let .pair(_, slot, kind):

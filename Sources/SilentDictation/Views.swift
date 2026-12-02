@@ -117,6 +117,10 @@ struct WorkspaceView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Silent Dictation").font(.system(size: 20, weight: .semibold))
                 Text("AirPods motion + camera lab").font(.caption).foregroundStyle(.secondary)
+                Link("Forked from oliverbhull/silent-dictation by Oliver Hull",
+                     destination: URL(string: "https://github.com/oliverbhull/silent-dictation")!)
+                    .font(.caption2)
+                    .help("Original AirPods motion app by Oliver Hull. This fork adds the camera.")
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
@@ -344,8 +348,8 @@ struct WorkspaceView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(prompt.instruction).font(.callout).foregroundStyle(.secondary)
-            if session.motion.rate == nil {
-                Text("Recording opens when AirPods motion is streaming.")
+            if session.motion.rate == nil && session.camera.rate == nil {
+                Text("Recording opens when AirPods motion is streaming or the camera sees your face.")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
@@ -429,7 +433,9 @@ struct WorkspaceView: View {
                     .help("Adds takes where AirPods and lips agree confidently. Corrections are always learned.")
             }
             if let fusion = model.fusion {
-                Text(String(format: "Sensor weight from self-test · AirPods %.0f%% accurate", fusion.motionAccuracy * 100)
+                Text("Sensor weight from self-test · "
+                     + (fusion.motionAccuracy.map { String(format: "AirPods %.0f%% accurate", $0 * 100) }
+                        ?? "AirPods need takes recorded with motion")
                      + (fusion.lipAccuracy.map { String(format: " · Lips %.0f%% accurate", $0 * 100) }
                         ?? " · Lips need takes recorded with the camera"))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()

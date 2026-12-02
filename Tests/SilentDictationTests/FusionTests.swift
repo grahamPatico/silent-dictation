@@ -35,7 +35,7 @@ final class FusionTests: XCTestCase {
                                 lips: try XCTUnwrap(Trace(lips: lips(nil, duration: 1.5)))))
         let fusion = FusionModel(examples)
         XCTAssertNotNil(fusion.lips)
-        XCTAssertGreaterThan(try XCTUnwrap(fusion.lipAccuracy), fusion.motionAccuracy)
+        XCTAssertGreaterThan(try XCTUnwrap(fusion.lipAccuracy), try XCTUnwrap(fusion.motionAccuracy))
 
         let query = try XCTUnwrap(Trace(motion(0, duration: 1.6)))
         let match = try XCTUnwrap(fusion.match(motion: query, lips: Trace(lips: lips(1, duration: 1.7))))
@@ -43,6 +43,24 @@ final class FusionTests: XCTestCase {
         XCTAssertEqual(match.lipLabel, second)
         XCTAssertNil(fusion.match(motion: try XCTUnwrap(Trace(motion(nil, duration: 1.5))),
                                   lips: Trace(lips: lips(nil, duration: 1.5))))
+    }
+
+    func testCameraOnlyModelRecognizesWithoutAirPods() throws {
+        let first = UUID()
+        let second = UUID()
+        var lipExamples: [Example] = []
+        for pair in 1...3 {
+            for (label, channel) in [(first, 0), (second, 1)] {
+                lipExamples.append(Example(label: label, pairIndex: pair, kind: .silent,
+                                           trace: try XCTUnwrap(Trace(lips: lips(channel, duration: 1.3 + 0.1 * Double(pair))))))
+            }
+        }
+        lipExamples.append(Example(label: nil, pairIndex: nil, kind: .trainingControl,
+                                   trace: try XCTUnwrap(Trace(lips: lips(nil, duration: 1.5))), control: .idle))
+        let fusion = FusionModel(motion: [], lips: lipExamples)
+        XCTAssertNil(fusion.motion)
+        XCTAssertEqual(try XCTUnwrap(fusion.match(motion: nil, lips: Trace(lips: lips(0, duration: 1.6)))).label, first)
+        XCTAssertNil(fusion.match(motion: nil, lips: Trace(lips: lips(nil, duration: 1.5))))
     }
 
     func testAdaptationKeepsRecentConfirmedTakesAndNegatives() throws {

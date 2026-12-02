@@ -63,6 +63,7 @@ extension Trace {
 
 enum CameraState: Equatable {
     case off
+    case awaitingPermission
     case permissionDenied
     case unavailable
     case noFace
@@ -76,6 +77,7 @@ enum CameraState: Equatable {
     var title: String {
         switch self {
         case .off: return "Camera starting…"
+        case .awaitingPermission: return "Allow camera access"
         case .permissionDenied: return "Camera permission is off"
         case .unavailable: return "No camera found"
         case .noFace: return "Camera on · no face found"
@@ -86,6 +88,7 @@ enum CameraState: Equatable {
     var detail: String {
         switch self {
         case .off: return "Opening the camera."
+        case .awaitingPermission: return "Click Allow in the macOS camera prompt. It may be behind this window."
         case .permissionDenied: return "Allow Silent Dictation in System Settings → Privacy & Security → Camera. Motion-only recognition still works."
         case .unavailable: return "Motion-only recognition still works."
         case .noFace: return "Face the camera with your mouth in view and good light."
@@ -117,6 +120,7 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: configureAndRun()
         case .notDetermined:
+            publish(.awaitingPermission)
             AVCaptureDevice.requestAccess(for: .video) { allowed in
                 DispatchQueue.main.async { allowed ? self.configureAndRun() : self.publish(.permissionDenied) }
             }
@@ -234,7 +238,9 @@ struct CameraPanel: View {
             Text(state.title).font(.caption)
                 .foregroundStyle(state.rate == nil ? Color.orange : Color.mint)
                 .help(state.detail)
-            if state != .permissionDenied && state != .unavailable {
+            if state == .awaitingPermission {
+                Text(state.detail).font(.caption).foregroundStyle(.secondary)
+            } else if state != .permissionDenied && state != .unavailable {
                 CameraPreview(session: session)
                     .frame(height: 130)
                     .clipShape(RoundedRectangle(cornerRadius: 8))

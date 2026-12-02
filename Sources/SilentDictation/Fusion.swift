@@ -16,21 +16,25 @@ struct FusionModel: Codable {
         var agree: Bool { motionLabel != nil && motionLabel == lipLabel }
     }
 
-    let motion: MotionClassifier
+    // Either sensor may be missing: AirPods-only, camera-only, or both.
+    let motion: MotionClassifier?
     let lips: MotionClassifier?
     /// Leave-one-out top-1 accuracy of each sensor alone on the silent training takes.
-    let motionAccuracy: Double
+    let motionAccuracy: Double?
     let lipAccuracy: Double?
 
-    var motionWeight: Double { Self.weight(motionAccuracy) }
+    var motionWeight: Double { motionAccuracy.map(Self.weight) ?? 0 }
     var lipWeight: Double { lipAccuracy.map(Self.weight) ?? 0 }
 
+    /// Examples carrying both sensors; lip traces come from each example's `lips`.
     init(_ examples: [Example]) {
-        motion = MotionClassifier(examples)
-        let lipExamples = examples.compactMap(\.lipExample)
-        let lipPhrases = Set(lipExamples.compactMap(\.label))
-        lips = lipPhrases.count >= 2 ? MotionClassifier(lipExamples) : nil
-        motionAccuracy = Self.leaveOneOutAccuracy(examples)
+        self.init(motion: examples, lips: examples.compactMap(\.lipExample))
+    }
+
+    init(motion motionExamples: [Example], lips lipExamples: [Example]) {
+        motion = Set(motionExamples.compactMap(\.label)).count >= 2 ? MotionClassifier(motionExamples) : nil
+        lips = Set(lipExamples.compactMap(\.label)).count >= 2 ? MotionClassifier(lipExamples) : nil
+        motionAccuracy = motion == nil ? nil : Self.leaveOneOutAccuracy(motionExamples)
         lipAccuracy = lips == nil ? nil : Self.leaveOneOutAccuracy(lipExamples)
     }
 
@@ -63,11 +67,14 @@ struct FusionModel: Codable {
         return total == 0 ? 0.5 : Double(correct) / Double(total)
     }
 
-    func match(motion motionTrace: Trace, lips lipTrace: Trace?) -> Match? {
+    func match(motion motionTrace: Trace?, lips lipTrace: Trace?) -> Match? {
         var parts: [(scores: MotionClassifier.Scores, weight: Double)] = []
         var rejectWeight = 0.0
-        let motionScores = motion.scores(motionTrace)
-        if let motionScores { parts.append((motionScores, motionWeight)) } else { rejectWeight += motionWeight }
+        var motionScores: MotionClassifier.Scores?
+        if let motion, let motionTrace {
+            motionScores = motion.scores(motionTrace)
+            if let motionScores { parts.append((motionScores, motionWeight)) } else { rejectWeight += motionWeight }
+        }
         var lipScores: MotionClassifier.Scores?
         if let lips, let lipTrace {
             lipScores = lips.scores(lipTrace)
