@@ -40,7 +40,17 @@ struct WorkspaceView: View {
                 }
                 if showLiveMotionSidebar {
                     Divider()
-                    LiveMotionSidebar(motion: session.motion) { session.displayMotion() }
+                    // Scrolls so the taller camera + motion column never pushes the header out of the window.
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            CameraPanel(state: session.camera, session: session.cameraFeed.captureSession) {
+                                session.displayLips()
+                            }
+                            Divider()
+                            LiveMotionSidebar(motion: session.motion) { session.displayMotion() }
+                        }
+                    }
+                    .frame(width: 230)
                 }
             }
             Divider()
@@ -82,6 +92,17 @@ struct WorkspaceView: View {
             session.cancelRecording()
             return nil
         }
+        if session.section == .practice && session.recordingAt == nil && session.practiceTakeID != nil {
+            // Return accepts, 1–9 corrects to that phrase, X marks "not a phrase", Delete removes the last word.
+            if event.keyCode == 36 { session.confirmPractice(); return nil }
+            if event.keyCode == 51 { session.deleteLastWord(); return nil }
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if key == "x" { session.rejectPractice(); return nil }
+            if let digit = Int(key), digit >= 1, let phrases = session.model?.phrases, digit <= phrases.count {
+                session.confirmPractice(phrases[digit - 1].id)
+                return nil
+            }
+        }
         return event
     }
 
@@ -95,7 +116,7 @@ struct WorkspaceView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Silent Dictation").font(.system(size: 20, weight: .semibold))
-                Text("AirPods motion lab").font(.caption).foregroundStyle(.secondary)
+                Text("AirPods motion + camera lab").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
@@ -105,6 +126,11 @@ struct WorkspaceView: View {
                     .monospacedDigit()
                 Text(session.motion.detail)
                     .font(.caption).foregroundStyle(.secondary)
+                Label(session.camera.title, systemImage: session.camera.rate == nil ? "camera" : "camera.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(session.camera.rate == nil ? Color.orange : mint)
+                    .monospacedDigit()
+                    .help(session.camera.detail)
             }
             Button { session.retryMotion() } label: {
                 Image(systemName: "arrow.clockwise")
@@ -151,6 +177,8 @@ struct WorkspaceView: View {
                     .disabled(session.isBusy || session.loadingError != nil)
             }
             .padding(.horizontal, 9)
+            ScrollView {
+            VStack(spacing: 0) {
             ForEach(session.dataset.phrases) { phrase in
                 Button {
                     session.section = .collect
@@ -171,6 +199,8 @@ struct WorkspaceView: View {
                 .buttonStyle(.plain)
                 .disabled(session.isBusy || session.loadingError != nil)
                 .accessibilityLabel("\(phrase.text), \(session.dataset.pairCount(for: phrase.id)) of 5 pairs")
+            }
+            }
             }
             Button {
                 session.section = .collect
@@ -324,30 +354,92 @@ struct WorkspaceView: View {
 
     private var practice: some View {
         VStack(alignment: .leading, spacing: 17) {
-            Text("Try a silent phrase").font(.title2.weight(.semibold))
+            Text("Silently write").font(.title2.weight(.semibold))
             if let prompt = session.prompt {
+                composedCard
                 promptCard(prompt)
                 if let result = session.practiceResult {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(result.tentative == true ? "Best guess" : "Prediction")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(result.text).font(.title.weight(.semibold))
-                            .foregroundStyle(result.phraseID == nil || result.tentative == true ? Color.orange : mint)
-                        if let alternative = result.alternative {
-                            Text("Also possible · \(alternative)")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
-                    .card()
+                    resultCard(result)
                 }
-                if let model = session.currentModel {
-                    Text("Trained phrases · " + model.phrases.map(\.text).joined(separator: " · "))
-                        .font(.callout).foregroundStyle(.secondary)
+                if let model = session.model {
+                    calibrationCard(model)
                 }
             } else {
                 emptyCard("Train a model first", "Finish a pair for at least two phrases, then choose Train.")
             }
         }
+    }
+
+    private var composedCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Text").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(session.composedText, forType: .string)
+                }
+                .disabled(session.composed.isEmpty)
+                Button("Clear") { session.clearComposed() }.disabled(session.composed.isEmpty)
+            }
+            Text(session.composed.isEmpty ? "Recognized phrases appear here." : session.composedText)
+                .font(.title3)
+                .foregroundStyle(session.composed.isEmpty ? Color.secondary : Color.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+        }
+        .card()
+    }
+
+    private func resultCard(_ result: Prediction) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(result.phraseID == nil ? "No phrase recognized" : result.tentative == true ? "Best guess · pick to write it" : "Written")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(result.text).font(.title.weight(.semibold))
+                .foregroundStyle(result.phraseID == nil || result.tentative == true ? Color.orange : mint)
+            if let alternative = result.alternative {
+                Text("Also possible · \(alternative)").font(.callout).foregroundStyle(.secondary)
+            }
+            if result.motionText != nil || result.lipText != nil {
+                Text("AirPods · \(result.motionText ?? "none")    Lips · \(result.lipText ?? "no face")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let phrases = session.model?.phrases {
+                Text("Correct it (keys 1–9), Return to accept, X if you weren’t mouthing a phrase.")
+                    .font(.caption).foregroundStyle(.secondary)
+                PhraseChips(phrases: phrases, selected: result.phraseID) { session.confirmPractice($0.id) }
+                HStack {
+                    Button("Accept") { session.confirmPractice() }
+                        .disabled(result.phraseID == nil)
+                    Button("Not a phrase") { session.rejectPractice() }
+                }
+            }
+        }
+        .card()
+    }
+
+    private func calibrationCard(_ model: ModelBundle) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Continual calibration").font(.subheadline.weight(.semibold))
+                Spacer()
+                if session.isAdapting { ProgressView().controlSize(.small) }
+                Toggle("Learn from confident takes", isOn: $session.autoAdapt)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("Adds takes where AirPods and lips agree confidently. Corrections are always learned.")
+            }
+            if let fusion = model.fusion {
+                Text(String(format: "Sensor weight from self-test · AirPods %.0f%% accurate", fusion.motionAccuracy * 100)
+                     + (fusion.lipAccuracy.map { String(format: " · Lips %.0f%% accurate", $0 * 100) }
+                        ?? " · Lips need takes recorded with the camera"))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Text(model.phrases.map { "\($0.text) +\(session.dataset.adaptationCount(for: $0.id))" }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Each phrase keeps its \(Dataset.adaptationWindow) most recent confirmed takes, so the model follows changes in fit, lighting, and posture.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .card()
     }
 
     private var evaluation: some View {
@@ -378,7 +470,7 @@ struct WorkspaceView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!session.canEvaluate || session.isBusy)
                 if !session.canEvaluate {
-                    Text("Finish at least one pair for all six phrases and train to unlock evaluation.")
+                    Text("Finish at least one pair for every phrase and train to unlock evaluation.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -452,12 +544,25 @@ private struct PhraseEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Edit phrases").font(.title2.weight(.semibold))
-            Text("Changing a phrase starts its collection from pair one. Earlier takes stay in the local archive.")
+            Text("Edit vocabulary").font(.title2.weight(.semibold))
+            Text("Use \(Dataset.phraseLimit.lowerBound)–\(Dataset.phraseLimit.upperBound) words or short phrases. Changing one starts its collection from pair one. Earlier takes stay in the local archive.")
                 .font(.callout).foregroundStyle(.secondary)
-            ForEach(phrases.indices, id: \.self) { index in
-                TextField("Phrase \(index + 1)", text: $phrases[index])
+            ScrollView {
+                VStack(spacing: 7) {
+                    ForEach(phrases.indices, id: \.self) { index in
+                        HStack {
+                            TextField("Phrase \(index + 1)", text: $phrases[index])
+                            Button { phrases.remove(at: index) } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
+                                .disabled(phrases.count <= Dataset.phraseLimit.lowerBound)
+                                .accessibilityLabel("Remove phrase \(index + 1)")
+                        }
+                    }
+                }
             }
+            .frame(maxHeight: 360)
+            Button("Add phrase") { phrases.append("") }
+                .disabled(phrases.count >= Dataset.phraseLimit.upperBound)
             if let error { Text(error).font(.callout).foregroundStyle(.orange) }
             HStack {
                 Spacer()
@@ -490,10 +595,10 @@ private struct EvaluationReport: View {
         var confusions: [String: Int] = [:]
     }
 
-    private func score(_ prediction: KeyPath<TrialResult, Prediction>) -> Score {
+    private func score(_ prediction: (TrialResult) -> Prediction) -> Score {
         var tally = Score()
         for (trial, result) in zip(evaluation.trials, evaluation.results) {
-            let guess = result[keyPath: prediction]
+            let guess = prediction(result)
             if let phrase = trial.phrase {
                 tally.phraseTotal += 1
                 if guess.phraseID == phrase.id {
@@ -516,11 +621,14 @@ private struct EvaluationReport: View {
     var body: some View {
         let spoken = score(\.spoken)
         let combined = score(\.combined)
+        let hasFused = evaluation.results.allSatisfy { $0.fused != nil }
+        let fused = score { $0.fused ?? .unsure }
         let delta = combined.phraseCorrect - spoken.phraseCorrect
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .top, spacing: 12) {
                 column("Spoken only", score: spoken)
                 column("Spoken + silent", score: combined)
+                if hasFused { column("+ camera", score: fused) }
             }
             Text(delta == 0 ? "Both models got the same number of phrases right."
                  : "Adding silent takes got \(abs(delta)) \(delta > 0 ? "more" : "fewer") \(abs(delta) == 1 ? "phrase" : "phrases") right.")
@@ -531,7 +639,8 @@ private struct EvaluationReport: View {
                     let result = evaluation.results[index]
                     VStack(alignment: .leading, spacing: 3) {
                         Text(trial.title).fontWeight(.medium)
-                        Text("Spoken  \(result.spoken.displayText)    ·    With silent  \(result.combined.displayText)")
+                        Text("Spoken  \(result.spoken.displayText)    ·    With silent  \(result.combined.displayText)"
+                             + (result.fused.map { "    ·    + camera  \($0.displayText)" } ?? ""))
                             .foregroundStyle(.secondary)
                     }
                     .font(.caption)
@@ -567,5 +676,26 @@ private extension View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(panel, in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(cardBorder).allowsHitTesting(false))
+    }
+}
+
+/// Wrapping grid of tappable phrase chips, numbered for the 1–9 shortcuts.
+private struct PhraseChips: View {
+    let phrases: [Phrase]
+    let selected: UUID?
+    let action: (Phrase) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 7)], alignment: .leading, spacing: 7) {
+            ForEach(phrases.indices, id: \.self) { index in
+                let phrase = phrases[index]
+                Button { action(phrase) } label: {
+                    Text(index < 9 ? "\(index + 1)  \(phrase.text)" : phrase.text).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .tint(phrase.id == selected ? mint : nil)
+            }
+        }
     }
 }

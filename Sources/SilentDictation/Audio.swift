@@ -17,7 +17,7 @@ struct WhistleRuntime {
         guard FileManager.default.isExecutableFile(atPath: python.path),
               FileManager.default.isReadableFile(atPath: weights.path),
               let script = Bundle.main.url(forResource: "whistle", withExtension: "py") else {
-            throw PrototypeError.message("Local Whistle runtime or weights could not be found.")
+            throw PrototypeError.message("Transcripts off (optional Whistle runtime not installed). Recording works.")
         }
         return Self(python: python, weights: weights, script: script)
     }

@@ -42,6 +42,12 @@ struct Take: Codable, Identifiable {
     var transcript: String?
     var transcriptionError: String?
     var supersededBy: UUID?
+    // Camera frames captured with the take, if the camera was tracking a face.
+    var lipSampleCount: Int?
+    // Continual calibration: a practice take the user (or a confident agreeing prediction) labeled.
+    var confirmedPhraseID: UUID?
+    var autoConfirmed: Bool?
+    var rejected: Bool?
 }
 
 struct Trial: Codable {
@@ -54,6 +60,7 @@ struct TrialResult: Codable {
     let takeID: UUID
     let spoken: Prediction
     let combined: Prediction
+    var fused: Prediction? = nil
 }
 
 struct Evaluation: Codable, Identifiable {
@@ -67,6 +74,9 @@ struct Evaluation: Codable, Identifiable {
 
 struct Dataset: Codable {
     static let pairGoal = 5
+    static let phraseLimit = 2...30
+    /// Most recent confirmed practice takes kept per phrase. Older ones age out so the model tracks drift.
+    static let adaptationWindow = 6
     static let trainingControls: [Control] = [.idle, .head, .idle, .head]
     static let defaultPhrases = [
         "Go ahead", "Stand by", "Say again", "All clear", "Copy that", "On my way"
@@ -123,7 +133,20 @@ struct Dataset: Codable {
             }
         }
         examples.append(contentsOf: Self.trainingControls.indices.compactMap(trainingControl))
-        return examples
+        return examples + adaptationTakes
+    }
+
+    var adaptationTakes: [Take] {
+        let practice = takes.filter { $0.kind == .practice && $0.supersededBy == nil }
+        var recent = phrases.flatMap { phrase in
+            practice.filter { $0.rejected != true && $0.confirmedPhraseID == phrase.id }.suffix(Self.adaptationWindow)
+        }
+        recent += practice.filter { $0.rejected == true }.suffix(Self.adaptationWindow)
+        return recent
+    }
+
+    func adaptationCount(for phraseID: UUID) -> Int {
+        adaptationTakes.filter { $0.confirmedPhraseID == phraseID && $0.rejected != true }.count
     }
 }
 
@@ -160,6 +183,15 @@ struct DatasetStore {
 
     func audioURL(_ id: UUID) -> URL { recordings.appendingPathComponent("\(id.uuidString).wav") }
     private func motionURL(_ id: UUID) -> URL { recordings.appendingPathComponent("\(id.uuidString).motion.json") }
+    private func lipsURL(_ id: UUID) -> URL { recordings.appendingPathComponent("\(id.uuidString).lips.json") }
+
+    func writeLips(_ samples: [LipSample], id: UUID) throws {
+        try encoder.encode(samples).write(to: lipsURL(id), options: .atomic)
+    }
+
+    func readLips(_ id: UUID) throws -> [LipSample] {
+        try decoder.decode([LipSample].self, from: Data(contentsOf: lipsURL(id)))
+    }
     private func modelURL(_ id: UUID) -> URL { models.appendingPathComponent("\(id.uuidString).json") }
 
     func writeMotion(_ samples: [MotionSample], id: UUID) throws {
@@ -181,6 +213,7 @@ struct DatasetStore {
     func removeUncommittedFiles(_ id: UUID) {
         try? FileManager.default.removeItem(at: audioURL(id))
         try? FileManager.default.removeItem(at: motionURL(id))
+        try? FileManager.default.removeItem(at: lipsURL(id))
     }
 
     private var manifest: URL { folder.appendingPathComponent("dataset.json") }

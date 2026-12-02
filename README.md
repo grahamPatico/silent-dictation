@@ -30,3 +30,14 @@ The app uses the installed Memo Agent Python runtime and local `whistle.cact` we
 ```sh
 swift test -c release
 ```
+
+## Camera fork
+
+This fork adds the Mac camera to the AirPods motion signal.
+
+- **Lip features:** Apple Vision face landmarks run on-device and reduce each frame to six mouth and jaw measurements (lip height and width, inner opening and width, jaw drop, roundness). They are divided by the eye distance and measured along the face's own axes, so distance from the camera and head tilt cancel out. They are time-warped and compared with the same DTW template engine as the motion.
+- **Fusion:** each sensor scores every phrase on its own. Scores are normalized by that sensor's typical same-phrase distance, then combined with weights from each sensor's leave-one-out accuracy on your training takes. The **Try it** result shows what each sensor guessed. **Evaluate** adds a "+ camera" column.
+- **Continual calibration:** in **Try it**, press Return to accept the result, 1–9 or a chip to correct it, or X for "not a phrase". Each choice becomes a training take, and the model retrains in the background. Each phrase keeps its 6 most recent confirmed takes, so older ones age out as fit, lighting, and posture drift. Confident results where the AirPods and lips agree are learned automatically (toggle in the app).
+- **Writing:** recognized phrases are added to a text box with Copy and Clear. Delete removes the last one.
+- The vocabulary editor takes 2–30 words or phrases. Whistle transcription is optional; spoken takes record without it.
+- If there is no camera or permission is off, the app falls back to motion only.

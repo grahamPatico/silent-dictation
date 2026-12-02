@@ -59,12 +59,14 @@ private struct Capture {
     let audioStartedAtUptime: Double?
     let recorder: AVAudioRecorder?
     var samples: [MotionSample] = []
+    var lipSamples: [LipSample] = []
 }
 
 @MainActor
 final class Session: ObservableObject {
     @Published private(set) var dataset = Dataset()
     @Published private(set) var motion: MotionState = .checking
+    @Published private(set) var camera: CameraState = .off
     @Published private(set) var whistleStatus = "Checking local Whistle…"
     @Published private(set) var whistleReady = false
     @Published private(set) var model: ModelBundle?
@@ -75,6 +77,11 @@ final class Session: ObservableObject {
     @Published private(set) var isTraining = false
     @Published private(set) var isRequestingMic = false
     @Published private(set) var practiceResult: Prediction?
+    @Published private(set) var practiceTakeID: UUID?
+    /// Recognized phrases written out in Try it, with the practice take each came from.
+    @Published private(set) var composed: [(text: String, takeID: UUID)] = []
+    @Published private(set) var isAdapting = false
+    @Published var autoAdapt = true
     @Published private(set) var transcribing = Set<UUID>()
     @Published private(set) var selectedPair: PairSlot?
     @Published private(set) var pairKind: TakeKind = .spoken
@@ -83,6 +90,8 @@ final class Session: ObservableObject {
 
     let store: DatasetStore
     private let feed = MotionFeed()
+    let cameraFeed = CameraFeed()
+    private var adaptPending = false
     private var capture: Capture?
     private var autoStop: Timer?
     private var runtime: WhistleRuntime?
@@ -111,13 +120,19 @@ final class Session: ObservableObject {
         }
         feed.onSample = { [weak self] sample in self?.capture?.samples.append(sample) }
         feed.start()
+        cameraFeed.onState = { [weak self] state in self?.camera = state }
+        cameraFeed.onSample = { [weak self] sample in self?.capture?.lipSamples.append(sample) }
+        cameraFeed.start()
         if runtime == nil { checkWhistle() }
-        if currentModel?.usesLegacyClassifier == true { train() }
+        // Models from before the camera fork have no fusion model; refit them from the saved takes.
+        if let currentModel, currentModel.usesLegacyClassifier || currentModel.fusion == nil { train() }
     }
 
     func retryMotion() { feed.retry() }
 
     func displayMotion() -> [MotionSample] { feed.displaySamples() }
+
+    func displayLips() -> [LipSample] { cameraFeed.displaySamples() }
 
     func checkWhistle() {
         whistleStatus = "Checking local Whistle…"
@@ -165,7 +180,8 @@ final class Session: ObservableObject {
             }
             if let selectedControl { return .control(selectedControl) }
             return nil
-        case .practice: return currentModel == nil ? nil : .practice
+        // Practice keeps using the latest model while it retrains in the background.
+        case .practice: return model == nil ? nil : .practice
         case .evaluate:
             guard evaluationModel != nil, let evaluation = activeEvaluation else { return nil }
             let index = evaluation.results.count
@@ -176,7 +192,10 @@ final class Session: ObservableObject {
     var canRecord: Bool {
         if recordingAt != nil { return true }
         guard let prompt, !isBusy, loadingError == nil, motion.rate != nil else { return false }
-        return !prompt.usesMicrophone || whistleReady
+        // The transcript is only a review aid (the displayed phrase is the label), so spoken takes
+        // record without the optional local Whistle runtime.
+        _ = prompt
+        return true
     }
 
     var displayedSpoken: Take? {
@@ -231,15 +250,15 @@ final class Session: ObservableObject {
     func savePhrases(_ inputs: [String]) throws {
         guard !isBusy else { return }
         let texts = inputs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         let keys = texts.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
-        guard texts.count == Dataset.defaultPhrases.count, texts.allSatisfy({ !$0.isEmpty && $0.count <= 80 }),
+        guard Dataset.phraseLimit.contains(texts.count), texts.allSatisfy({ $0.count <= 80 }),
               Set(keys).count == texts.count else {
-            throw PrototypeError.message("Enter six distinct phrases of 1–80 characters.")
+            throw PrototypeError.message("Enter \(Dataset.phraseLimit.lowerBound)–\(Dataset.phraseLimit.upperBound) distinct words or phrases of up to 80 characters.")
         }
         var updated = dataset
-        updated.phrases = zip(dataset.phrases, texts).map { previous, text in
-            previous.text == text ? previous : Phrase(text: text)
-        }
+        // Unchanged phrases keep their recordings, even if they moved in the list.
+        updated.phrases = texts.map { text in dataset.phrases.first(where: { $0.text == text }) ?? Phrase(text: text) }
         try commit(updated)
         moveToNextCollection()
     }
@@ -317,9 +336,14 @@ final class Session: ObservableObject {
         }
         do {
             if recording.prompt.usesMicrophone { try ensureAudioRecorded(at: store.audioURL(recording.id)) }
-            let take = makeTake(recording, stopUptime: stopUptime, hz: hz)
+            var take = makeTake(recording, stopUptime: stopUptime, hz: hz)
             try store.writeMotion(recording.samples, id: take.id)
-            try save(take, trace: trace, prompt: recording.prompt)
+            let lips = Trace(lips: recording.lipSamples)
+            if lips != nil {
+                try store.writeLips(recording.lipSamples, id: take.id)
+                take.lipSampleCount = recording.lipSamples.count
+            }
+            try save(take, trace: trace, lips: lips, prompt: recording.prompt)
         } catch {
             store.removeUncommittedFiles(recording.id)
             message = error.localizedDescription
@@ -360,7 +384,7 @@ final class Session: ObservableObject {
                     observedHz: hz)
     }
 
-    private func save(_ take: Take, trace: Trace, prompt: Prompt) throws {
+    private func save(_ take: Take, trace: Trace, lips: Trace?, prompt: Prompt) throws {
         var updated = dataset
         switch prompt {
         case let .pair(_, slot, kind):
@@ -377,7 +401,8 @@ final class Session: ObservableObject {
                 throw PrototypeError.message("The evaluation could not find its model and prompt.")
             }
             updated.evaluations[position].results.append(TrialResult(takeID: take.id,
-                spoken: model.predict(trace, combined: false), combined: model.predict(trace, combined: true)))
+                spoken: model.predict(trace, combined: false), combined: model.predict(trace, combined: true),
+                fused: model.fusion == nil ? nil : model.predictFused(trace, lips: lips)))
         case .practice: break
         }
         updated.takes.append(take)
@@ -391,7 +416,7 @@ final class Session: ObservableObject {
         case .control:
             moveToNextCollection()
         case .practice:
-            practiceResult = currentModel?.predict(trace, combined: true) ?? .unsure
+            handlePractice(take.id, model?.predictFused(trace, lips: lips) ?? .unsure)
         case .evaluation:
             break
         }
@@ -416,6 +441,98 @@ final class Session: ObservableObject {
             }
             do { try commit(updated) }
             catch { message = "Could not save the transcript. \(error.localizedDescription)" }
+        }
+    }
+
+    // MARK: Try it: written output and continual calibration
+
+    var composedText: String { composed.map(\.text).joined(separator: " ") }
+
+    private func handlePractice(_ takeID: UUID, _ result: Prediction) {
+        practiceResult = result
+        practiceTakeID = takeID
+        // Confident results are written out right away; tentative ones wait for a pick.
+        guard let phraseID = result.phraseID, result.tentative != true else { return }
+        write(result.text, from: takeID)
+        // Self-training only when motion and lips independently agree, to avoid reinforcing mistakes.
+        if autoAdapt && result.agree == true { label(takeID, phraseID: phraseID, auto: true) }
+    }
+
+    /// Accepts the current prediction, or corrects it to another phrase. Either way it becomes training data.
+    func confirmPractice(_ phraseID: UUID? = nil) {
+        guard let takeID = practiceTakeID, let model,
+              let phrase = model.phrases.first(where: { $0.id == (phraseID ?? practiceResult?.phraseID) }) else { return }
+        write(phrase.text, from: takeID)
+        let corrected = phrase.id != practiceResult?.phraseID
+        practiceResult = Prediction(phraseID: phrase.id, text: phrase.text)
+        label(takeID, phraseID: phrase.id, auto: false)
+        message = corrected ? "Corrected to “\(phrase.text)”. Recalibrating on this take." : "Confirmed. Recalibrating on this take."
+    }
+
+    /// Marks the last practice take as not a phrase, so similar movements are rejected from now on.
+    func rejectPractice() {
+        guard let takeID = practiceTakeID, let index = dataset.takes.firstIndex(where: { $0.id == takeID }) else { return }
+        composed.removeAll { $0.takeID == takeID }
+        practiceResult = .unsure
+        var updated = dataset
+        updated.takes[index].confirmedPhraseID = nil
+        updated.takes[index].autoConfirmed = nil
+        updated.takes[index].rejected = true
+        do { try commit(updated) } catch { message = error.localizedDescription; return }
+        message = "Saved as not a phrase. Recalibrating."
+        adapt()
+    }
+
+    func deleteLastWord() {
+        guard !composed.isEmpty else { return }
+        composed.removeLast()
+    }
+
+    func clearComposed() { composed.removeAll() }
+
+    private func write(_ text: String, from takeID: UUID) {
+        if let index = composed.lastIndex(where: { $0.takeID == takeID }) {
+            composed[index].text = text
+        } else {
+            composed.append((text, takeID))
+        }
+    }
+
+    private func label(_ takeID: UUID, phraseID: UUID, auto: Bool) {
+        guard let index = dataset.takes.firstIndex(where: { $0.id == takeID }) else { return }
+        var updated = dataset
+        updated.takes[index].confirmedPhraseID = phraseID
+        updated.takes[index].autoConfirmed = auto ? true : nil
+        updated.takes[index].rejected = nil
+        do { try commit(updated) } catch { message = error.localizedDescription; return }
+        adapt()
+    }
+
+    /// Retrains in the background without blocking recording, coalescing back-to-back requests.
+    private func adapt() {
+        guard trainedPhraseCount >= 2, loadingError == nil else { return }
+        if isAdapting || isTraining { adaptPending = true; return }
+        isAdapting = true
+        let snapshot = dataset
+        let fileStore = store
+        Task {
+            defer {
+                isAdapting = false
+                if adaptPending { adaptPending = false; adapt() }
+            }
+            do {
+                let trained = try await Task.detached(priority: .utility) {
+                    let result = try ModelBundle.train(dataset: snapshot, store: fileStore)
+                    try fileStore.writeModel(result)
+                    return result
+                }.value
+                var updated = dataset
+                updated.modelID = trained.id
+                try commit(updated)
+                model = trained
+            } catch {
+                message = "Recalibration failed. \(error.localizedDescription)"
+            }
         }
     }
 

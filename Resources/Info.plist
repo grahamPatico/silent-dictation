@@ -14,6 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMotionUsageDescription</key><string>Read your AirPods motion to record and recognize silently mouthed phrases.</string>
+    <key>NSCameraUsageDescription</key><string>Track your lip and jaw shape on-device to help recognize silently mouthed phrases.</string>
     <key>NSMicrophoneUsageDescription</key><string>Record audio for spoken reference takes and transcribe it locally.</string>
 </dict>
 </plist>
