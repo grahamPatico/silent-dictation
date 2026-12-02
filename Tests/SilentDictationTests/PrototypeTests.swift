@@ -50,6 +50,7 @@ final class PrototypeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = DatasetStore(folder: folder)
         var dataset = try store.load()
+        dataset.recordSpoken = true // The original paired spoken + silent flow.
         let testPhrase = dataset.phrases[0]
         let outdated = take(kind: .spoken, phrase: testPhrase, pairIndex: 1)
         dataset.takes.append(outdated)
@@ -71,7 +72,8 @@ final class PrototypeTests: XCTestCase {
         dataset.takes.append(control)
         try store.save(dataset)
         let loaded = try store.load()
-        XCTAssertEqual(loaded.nextPair, PairSlot(phraseID: testPhrase.id, index: 2))
+        // Collection goes round by round, so the untouched third phrase's first round comes next.
+        XCTAssertEqual(loaded.nextPair, PairSlot(phraseID: loaded.phrases[2].id, index: 1))
         let fitted = try ModelBundle.train(dataset: loaded, store: store)
         XCTAssertFalse(fitted.trainingIDs.contains(outdated.id))
         XCTAssertEqual(fitted.spoken.examples.map(\.kind), [.spoken, .spoken, .trainingControl])

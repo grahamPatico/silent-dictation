@@ -10,6 +10,7 @@ struct WorkspaceView: View {
     @ObservedObject var session: Session
     @AppStorage("showLiveMotionSidebar") private var showLiveMotionSidebar = true
     @State private var editing = false
+    @State private var confirmingStartOver = false
     @State private var keyMonitor: Any?
 
     var body: some View {
@@ -60,6 +61,11 @@ struct WorkspaceView: View {
         .preferredColorScheme(.dark)
         .tint(mint)
         .frame(minWidth: showLiveMotionSidebar ? 935 : 790, minHeight: 575)
+        .confirmationDialog("Start training over?", isPresented: $confirmingStartOver) {
+            Button("Start over", role: .destructive) { session.startOver() }
+        } message: {
+            Text("All takes and the model are archived. The recordings stay in Local recordings.")
+        }
         .sheet(isPresented: $editing) {
             PhraseEditor(session: session, isPresented: $editing)
         }
@@ -202,7 +208,7 @@ struct WorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(session.isBusy || session.loadingError != nil)
-                .accessibilityLabel("\(phrase.text), \(session.dataset.pairCount(for: phrase.id)) of 5 pairs")
+                .accessibilityLabel("\(phrase.text), \(session.dataset.pairCount(for: phrase.id)) of \(Dataset.pairGoal) rounds")
             }
             }
             }
@@ -250,16 +256,20 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Collect pairs").font(.title2.weight(.semibold))
-                    Text("\(session.pairedCount) of \(session.dataset.phrases.count * Dataset.pairGoal) pairs · \(session.controlCount) of \(Dataset.trainingControls.count) controls")
+                    Text("Teach your phrases").font(.title2.weight(.semibold))
+                    Text("Round \(min(session.dataset.completedRounds + 1, Dataset.pairGoal)) of \(Dataset.pairGoal) · \(session.pairedCount) takes · \(session.controlCount) of \(Dataset.trainingControls.count) calibration")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 }
                 Spacer()
+                Button("Start over", role: .destructive) { confirmingStartOver = true }
+                    .disabled(session.isBusy || session.dataset.takes.allSatisfy { $0.supersededBy != nil })
                 if let last = session.lastCompletedPair, last != session.selectedPair {
-                    Button("Review last pair") { session.selectPair(last) }
+                    Button("Review last take") { session.selectPair(last) }
                         .disabled(session.isBusy)
                 }
             }
+
+            guide
 
             if let prompt = session.prompt {
                 VStack(alignment: .leading, spacing: 12) {
@@ -277,18 +287,58 @@ struct WorkspaceView: View {
                     }
                 }
             } else {
-                emptyCard("Collection complete", "Train the motion models, or select a phrase to review its takes.")
+                emptyCard("All rounds done", "The model is trained. Go to Try it, or select a phrase to redo a take.")
             }
 
-            if let spoken = session.displayedSpoken {
+            if session.dataset.spokenPairs, let spoken = session.displayedSpoken {
                 transcriptCard(spoken)
             }
         }
     }
 
+    /// Three-step explanation, plus a shortcut to Try it once a model exists.
+    private var guide: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 18) {
+                step(1, "Mouth the phrase shown", "Press Space, mouth it silently once, press Space again.")
+                step(2, "It trains by itself", "The model updates after every take. No Train button needed.")
+                step(3, "Try it", "After a round or two, go to Try it and write with your mouth.")
+            }
+            HStack {
+                Toggle("Also say each phrase aloud first (research mode)", isOn: Binding(
+                    get: { session.dataset.spokenPairs }, set: { session.setRecordSpoken($0) }))
+                    .toggleStyle(.checkbox).font(.caption)
+                    .disabled(session.isBusy)
+                Spacer()
+                if let model = session.model {
+                    Button("Model ready on \(model.phrases.count) phrases · Try it →") { session.section = .practice }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(session.isBusy)
+                } else if session.isAdapting {
+                    Label("Training…", systemImage: "bolt").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("A model appears after 2 phrases have a take.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .card()
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(Color.black)
+                .frame(width: 20, height: 20).background(mint, in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func pairControls(_ slot: PairSlot) -> some View {
         HStack(spacing: 9) {
-            Picker("Pair", selection: Binding(get: { slot.index }, set: {
+            Picker("Round", selection: Binding(get: { slot.index }, set: {
                 session.selectPair(PairSlot(phraseID: slot.phraseID, index: $0))
             })) {
                 ForEach(1...Dataset.pairGoal, id: \.self) { index in
@@ -298,10 +348,12 @@ struct WorkspaceView: View {
             }
             .frame(maxWidth: 116)
             Spacer()
-            Button("Redo spoken") { session.armRedo(.spoken) }
-                .keyboardShortcut("1", modifiers: [.command, .shift])
-                .disabled(session.dataset.take(in: slot, kind: .spoken) == nil)
-            Button("Redo silent") { session.armRedo(.silent) }
+            if session.dataset.spokenPairs {
+                Button("Redo spoken") { session.armRedo(.spoken) }
+                    .keyboardShortcut("1", modifiers: [.command, .shift])
+                    .disabled(session.dataset.take(in: slot, kind: .spoken) == nil)
+            }
+            Button("Redo this take") { session.armRedo(.silent) }
                 .keyboardShortcut("2", modifiers: [.command, .shift])
                 .disabled(session.dataset.take(in: slot, kind: .silent) == nil)
         }
@@ -340,7 +392,7 @@ struct WorkspaceView: View {
                     Label("Recording", systemImage: "record.circle")
                         .font(.caption.weight(.semibold)).foregroundStyle(.red)
                 } else if let slot = session.selectedPair, session.section == .collect {
-                    Text("PAIR \(slot.index) OF \(Dataset.pairGoal)")
+                    Text("ROUND \(slot.index) OF \(Dataset.pairGoal)")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -531,7 +583,7 @@ struct WorkspaceView: View {
             Button {
                 session.train()
             } label: {
-                Label(session.isTraining ? "Training…" : "Train", systemImage: "bolt")
+                Label(session.isTraining ? "Training…" : "Retrain", systemImage: "bolt")
                     .padding(4)
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])

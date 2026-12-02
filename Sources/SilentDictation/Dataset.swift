@@ -86,6 +86,10 @@ struct Dataset: Codable {
     var takes: [Take] = []
     var evaluations: [Evaluation] = []
     var modelID: UUID?
+    /// The original research flow: say each phrase aloud before mouthing it, and train on complete pairs.
+    /// Off by default: silent takes alone are enough to recognize silent speech.
+    var recordSpoken: Bool?
+    var spokenPairs: Bool { recordSpoken == true }
 
     func take(in slot: PairSlot, kind: TakeKind) -> Take? {
         takes.first {
@@ -95,16 +99,24 @@ struct Dataset: Codable {
     }
 
     func complete(_ slot: PairSlot) -> Bool {
-        take(in: slot, kind: .spoken) != nil && take(in: slot, kind: .silent) != nil
+        take(in: slot, kind: .silent) != nil && (!spokenPairs || take(in: slot, kind: .spoken) != nil)
+    }
+
+    /// The round every phrase has finished, so the guide can say where you are.
+    var completedRounds: Int {
+        (1...Self.pairGoal).prefix { index in
+            phrases.allSatisfy { complete(PairSlot(phraseID: $0.id, index: index)) }
+        }.count
     }
 
     func pairCount(for phraseID: UUID) -> Int {
         (1...Self.pairGoal).filter { complete(PairSlot(phraseID: phraseID, index: $0)) }.count
     }
 
+    /// Round by round: every phrase once, then every phrase again, so a usable model exists early.
     var nextPair: PairSlot? {
-        for phrase in phrases {
-            for index in 1...Self.pairGoal {
+        for index in 1...Self.pairGoal {
+            for phrase in phrases {
                 let slot = PairSlot(phraseID: phrase.id, index: index)
                 if !complete(slot) { return slot }
             }
@@ -127,8 +139,12 @@ struct Dataset: Codable {
         for phrase in phrases {
             for index in 1...Self.pairGoal {
                 let slot = PairSlot(phraseID: phrase.id, index: index)
-                if let spoken = take(in: slot, kind: .spoken), let silent = take(in: slot, kind: .silent) {
-                    examples.append(contentsOf: [spoken, silent])
+                if spokenPairs {
+                    if let spoken = take(in: slot, kind: .spoken), let silent = take(in: slot, kind: .silent) {
+                        examples.append(contentsOf: [spoken, silent])
+                    }
+                } else if let silent = take(in: slot, kind: .silent) {
+                    examples.append(silent)
                 }
             }
         }

@@ -32,8 +32,8 @@ enum Prompt {
     var modeTitle: String {
         if usesMicrophone { return "SAY IT ALOUD" }
         switch self {
-        case .control: return "MOTION CONTROL"
-        case let .evaluation(_, _, trial) where trial.control != nil: return "MOTION CONTROL"
+        case .control: return "CALIBRATION"
+        case let .evaluation(_, _, trial) where trial.control != nil: return "CALIBRATION"
         default:
             return "MOUTH IT SILENTLY"
         }
@@ -226,7 +226,7 @@ final class Session: ObservableObject {
         guard !isBusy else { return }
         selectedControl = nil
         selectedPair = slot
-        pairKind = dataset.take(in: slot, kind: .spoken) == nil ? .spoken : .silent
+        pairKind = dataset.spokenPairs && dataset.take(in: slot, kind: .spoken) == nil ? .spoken : .silent
         message = nil
     }
 
@@ -244,7 +244,9 @@ final class Session: ObservableObject {
     }
 
     func moveToNextCollection() {
-        if let slot = dataset.nextPair { selectPair(slot) }
+        // Calibration controls come right after the first round, so idle and head motion are learned early.
+        if dataset.completedRounds >= 1, let index = dataset.nextControl { selectControl(index) }
+        else if let slot = dataset.nextPair { selectPair(slot) }
         else if let index = dataset.nextControl { selectControl(index) }
         else { selectedPair = nil; selectedControl = nil }
     }
@@ -417,8 +419,10 @@ final class Session: ObservableObject {
             if kind == .spoken { transcribe(take.id) }
             if dataset.complete(slot) { moveToNextCollection() }
             else { pairKind = .silent }
+            adapt()
         case .control:
             moveToNextCollection()
+            adapt()
         case .practice:
             handlePractice(take.id, model?.predictFused(trace, lips: lips) ?? .unsure)
         case .evaluation:
@@ -449,6 +453,34 @@ final class Session: ObservableObject {
             do { try commit(updated) }
             catch { message = "Could not save the transcript. \(error.localizedDescription)" }
         }
+    }
+
+    func setRecordSpoken(_ on: Bool) {
+        guard !isBusy else { return }
+        var updated = dataset
+        updated.recordSpoken = on ? true : nil
+        do { try commit(updated) } catch { message = error.localizedDescription; return }
+        moveToNextCollection()
+        adapt()
+    }
+
+    /// Archives every take and the model so training starts fresh. Files stay on disk.
+    func startOver() {
+        guard !isBusy else { return }
+        let archived = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+        var updated = dataset
+        for index in updated.takes.indices where updated.takes[index].supersededBy == nil {
+            updated.takes[index].supersededBy = archived
+        }
+        updated.modelID = nil
+        do { try commit(updated) } catch { message = error.localizedDescription; return }
+        model = nil
+        practiceResult = nil
+        practiceTakeID = nil
+        composed.removeAll()
+        section = .collect
+        moveToNextCollection()
+        message = "Started over. Earlier recordings are archived in Local recordings."
     }
 
     // MARK: Try it: written output and continual calibration

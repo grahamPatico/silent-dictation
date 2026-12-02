@@ -84,6 +84,26 @@ final class FusionTests: XCTestCase {
         XCTAssertTrue(adapted.contains { $0.id == rejected.id })
     }
 
+    func testSilentOnlyFlowTrainsOnLoneSilentTakesRoundByRound() throws {
+        var dataset = Dataset()
+        let phrases = dataset.phrases
+        XCTAssertEqual(dataset.nextPair, PairSlot(phraseID: phrases[0].id, index: 1))
+        for phrase in phrases {
+            var silent = take(.silent)
+            silent = Take(id: silent.id, kind: .silent, phraseID: phrase.id, label: phrase.text, pairIndex: 1,
+                          control: nil, controlIndex: nil, evaluationID: nil, evaluationIndex: nil,
+                          recordedAt: Date(), startedAtUptime: 100, stoppedAtUptime: 102,
+                          audioStartedAtUptime: nil, sampleCount: 0, observedHz: 0)
+            dataset.takes.append(silent)
+        }
+        XCTAssertEqual(dataset.completedRounds, 1)
+        XCTAssertEqual(dataset.nextPair, PairSlot(phraseID: phrases[0].id, index: 2))
+        XCTAssertEqual(dataset.trainingTakes.count, phrases.count)
+        dataset.recordSpoken = true // Research mode still needs the spoken half.
+        XCTAssertEqual(dataset.completedRounds, 0)
+        XCTAssertTrue(dataset.trainingTakes.isEmpty)
+    }
+
     private func motion(_ channel: Int?, duration: Double) -> [MotionSample] {
         let steps = Int(duration * 50)
         return (0...steps).map { index in

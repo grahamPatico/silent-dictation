@@ -43,5 +43,6 @@ This fork adds the Mac camera to the AirPods motion signal.
 - **Writing:** recognized phrases are added to a text box with Copy and Clear. Delete removes the last one.
 - The vocabulary editor takes 2–30 words or phrases.
 - **Transcripts** of spoken takes use the original Whistle runtime if it is installed. Otherwise they use Apple’s built-in on-device speech recognizer (macOS asks for Speech Recognition access once). Recording works either way.
+- **Guided, silent-only training.** Collect shows one phrase at a time, round by round (every phrase once, then again), with two calibration takes after round 1. Mouth it, Space to start and stop. The model retrains after every take; there is no Train step. Saying each phrase aloud first is an optional research mode (the original paired flow). **Start over** archives all takes.
 - **Either sensor works on its own.** Recording starts when the AirPods are streaming *or* the camera sees your face. Camera-only takes train the lip model; AirPods-only takes train the motion model. Takes with both train both, and the two are fused when both are present.
 - If there is no camera or permission is off, the app falls back to motion only.
